@@ -6,6 +6,7 @@ const {
 	loadCluster,
 	checkAdminCertificate,
 	loadImports,
+	parseShareConfig,
 	checkSplitsAgainstCluster,
 	runTeeStartupChecks,
 } = require("../src/tee/teeStartupChecks.js");
@@ -394,5 +395,93 @@ describe("runTeeStartupChecks", () => {
 		const config = setup();
 		writeSplit(path.join(config.importsDir, "06-other", "split.json"), [blsKey(24).pubkey], { names: ["x-1", "x-2", "x-3", "hoodi-1"] });
 		await expect(runTeeStartupChecks(config)).rejects.toThrow(/needs 3 of x-1, x-2, x-3, hoodi-1/);
+	});
+});
+
+describe("parseShareConfig", () => {
+	test("reads the threshold and the share index of each signer", () => {
+		expect(parseShareConfig("3", "hoodi-1:1,hoodi-2:2,hoodi-3:3,hoodi-4:4")).toEqual({
+			path: "TEE_THRESHOLD/TEE_SHARES",
+			t: 3,
+			n: 4,
+			shares: { "hoodi-1": 1, "hoodi-2": 2, "hoodi-3": 3, "hoodi-4": 4 },
+			signers: ["hoodi-1", "hoodi-2", "hoodi-3", "hoodi-4"],
+		});
+	});
+
+	test("accepts spaces around the entries and any order of indices", () => {
+		expect(parseShareConfig(" 2 ", " b:2 , a:1 ").shares).toEqual({ b: 2, a: 1 });
+	});
+
+	test.each([
+		[undefined, "a:1"],
+		["3", undefined],
+		["", "a:1"],
+		["3", ""],
+	])("needs both values (%p, %p)", (t, shares) => {
+		expect(() => parseShareConfig(t, shares)).toThrow("TEE_THRESHOLD and TEE_SHARES go together");
+	});
+
+	test.each(["0", "-1", "3.5", "three", "03"])("refuses the threshold %p", (t) => {
+		expect(() => parseShareConfig(t, "a:1,b:2,c:3")).toThrow("TEE_THRESHOLD must be a positive integer");
+	});
+
+	test.each(["hoodi-1", "hoodi-1:0", "hoodi-1:x", "hoodi 1:1", ":1", "hoodi-1:1,,hoodi-2:2", "a:1:2"])("refuses the shares %p", (shares) => {
+		expect(() => parseShareConfig("1", shares)).toThrow("TEE_SHARES must look like");
+	});
+
+	test("refuses a signer named twice", () => {
+		expect(() => parseShareConfig("1", "a:1,a:2")).toThrow("names a twice");
+	});
+
+	test("refuses an index given to two signers", () => {
+		expect(() => parseShareConfig("1", "a:1,b:1")).toThrow("gives share index 1 to two signers");
+	});
+
+	test("refuses indices that are not 1 to n", () => {
+		expect(() => parseShareConfig("2", "a:1,b:3")).toThrow("share indices 1 to 2, one per signer; 2 is missing");
+	});
+
+	test("refuses a threshold above the number of signers", () => {
+		expect(() => parseShareConfig("3", "a:1,b:2")).toThrow("TEE_THRESHOLD is 3, but TEE_SHARES names only 2 signers");
+	});
+});
+
+describe("runTeeStartupChecks with TEE_THRESHOLD and TEE_SHARES", () => {
+	function setup() {
+		const dir = tmp();
+		const fake = makeFakeSignerAdmin(dir);
+		const clusterFile = makeCluster(path.join(dir, "tee-setup"), { cert: adminCert });
+		return { dir, signerAdminBin: fake.binPath, clusterFile };
+	}
+	const shares = "hoodi-1:1,hoodi-2:2,hoodi-3:3,hoodi-4:4";
+
+	test("passes without any split file", async () => {
+		const result = await runTeeStartupChecks({ ...setup(), threshold: "3", shares });
+		expect(result.shareConfig.t).toBe(3);
+		expect(result.shareConfig.n).toBe(4);
+		expect(result.keyToSplit).toBeUndefined();
+		expect(result.warnings).toEqual([]);
+	});
+
+	test("fails when TEE_IMPORTS_DIR is also set", async () => {
+		await expect(runTeeStartupChecks({ ...setup(), importsDir: "/x", threshold: "3", shares }))
+			.rejects.toThrow("Set either TEE_IMPORTS_DIR or TEE_THRESHOLD and TEE_SHARES, not both.");
+	});
+
+	test("fails when only one of the two is set", async () => {
+		await expect(runTeeStartupChecks({ ...setup(), threshold: "3" })).rejects.toThrow("go together");
+		await expect(runTeeStartupChecks({ ...setup(), shares })).rejects.toThrow("go together");
+	});
+
+	test("fails when the cluster lacks t of the named signers", async () => {
+		await expect(runTeeStartupChecks({ ...setup(), threshold: "3", shares: "hoodi-1:1,hoodi-2:2,x:3,y:4" }))
+			.rejects.toThrow("needs 3 of hoodi-1, hoodi-2, x, y, but cluster.json has only 2 of them");
+	});
+
+	test("still checks the binary and the certificate", async () => {
+		const config = setup();
+		await expect(runTeeStartupChecks({ ...config, signerAdminBin: "/nope/signer-admin", threshold: "3", shares, now: new Date(Date.now() + 2 * DAY_MS) }))
+			.rejects.toThrow(/signer-admin not found[\s\S]*expired on/);
 	});
 });

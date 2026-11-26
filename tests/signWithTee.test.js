@@ -7,6 +7,7 @@ const {
 	runSignerAdmin,
 	getBeaconValidator,
 	buildExitArgs,
+	isKeyHeldByNoSigner,
 	signWithdrawalMessagesTee,
 } = require("../src/withdrawal/signWithTee.js");
 const {
@@ -377,5 +378,111 @@ describe("signWithdrawalMessagesTee", () => {
 		mockChain();
 		const result = await signWithdrawalMessagesTee(s.kapi, String(EPOCH), s.tee, BEACON, 0);
 		expect(result[0].epoch).toBe(String(EPOCH));
+	});
+});
+
+const NOT_HELD_BY_ALL = [
+	"hoodi-1: does not hold the validator",
+	"hoodi-2: does not hold the validator",
+	"hoodi-3: does not hold the validator",
+	"hoodi-4: does not hold the validator",
+	"signer-admin: 0 partial exits verify, 3 needed; nothing written",
+].join("\n");
+
+describe("isKeyHeldByNoSigner", () => {
+	test("is true when every signer says it does not hold the key", () => {
+		expect(isKeyHeldByNoSigner(NOT_HELD_BY_ALL, 4)).toBe(true);
+	});
+
+	test("is false when one signer failed for another reason", () => {
+		const output = NOT_HELD_BY_ALL.replace("hoodi-3: does not hold the validator", "hoodi-3: dial tcp 108.131.79.73:7100: i/o timeout");
+		expect(isKeyHeldByNoSigner(output, 4)).toBe(false);
+	});
+
+	test("is false when fewer signers answered than the cluster has", () => {
+		const output = NOT_HELD_BY_ALL.split("\n").slice(1).join("\n");
+		expect(isKeyHeldByNoSigner(output, 4)).toBe(false);
+	});
+
+	test("is false for other failures", () => {
+		expect(isKeyHeldByNoSigner("2 partial exits verify, 3 needed; nothing written", 4)).toBe(false);
+		expect(isKeyHeldByNoSigner("", 4)).toBe(false);
+		expect(isKeyHeldByNoSigner(undefined, 4)).toBe(false);
+		expect(isKeyHeldByNoSigner(NOT_HELD_BY_ALL, 0)).toBe(false);
+	});
+});
+
+describe("signWithdrawalMessagesTee with TEE_THRESHOLD and TEE_SHARES", () => {
+	const shareConfig = { path: "TEE_THRESHOLD/TEE_SHARES", t: 3, n: 4, shares: { "hoodi-1": 1, "hoodi-2": 2, "hoodi-3": 3, "hoodi-4": 4 } };
+	const signers = ["hoodi-1", "hoodi-2", "hoodi-3", "hoodi-4"].map((name) => ({ name, label: name }));
+
+	function configured(n) {
+		const s = scenario(n);
+		s.tee = { signerAdminBin: s.tee.signerAdminBin, clusterFile: s.tee.clusterFile, shareConfig, signers };
+		return s;
+	}
+
+	test("signs with a split made from the configuration", async () => {
+		const s = configured(2);
+		mockChain();
+		// The fake copies each split it gets, to look at after the run.
+		const realBin = s.fake.binPath;
+		const wrapper = path.join(s.dir, "wrapper");
+		fs.writeFileSync(wrapper, `#!/bin/sh
+for a in "$@"; do if [ "$prev" = "-split" ]; then cp "$a" "${s.dir}/seen-$(basename "$a")"; fi; prev="$a"; done
+exec "${realBin}" "$@"
+`, { mode: 0o755 });
+		s.tee.signerAdminBin = wrapper;
+
+		const result = await signWithdrawalMessagesTee(s.kapi, EPOCH, s.tee, BEACON, 0);
+		expect(result).toHaveLength(2);
+
+		for (const v of s.validators) {
+			const split = JSON.parse(fs.readFileSync(path.join(s.dir, `seen-split-${v.validatorIndex}.json`), "utf8"));
+			expect(split).toEqual({ t: 3, n: 4, shares: shareConfig.shares, validators: [{ pubkey: v.key, commitments: [v.key, v.key, v.key] }] });
+		}
+	});
+
+	test("skips a key that no signer holds, within the tolerance", async () => {
+		const s = configured(2);
+		mockChain();
+		const missing = blsKey(4242);
+		mockBeaconValidator(4242, missing.pubkey);
+		s.fake.setBehaviors({ ...s.behaviors, [missing.pubkey]: { fail: NOT_HELD_BY_ALL } });
+		const result = await signWithdrawalMessagesTee([...s.kapi, { validatorIndex: 4242, key: missing.pubkey }], EPOCH, s.tee, BEACON, 1);
+		expect(result).toHaveLength(2);
+		expect(logSpy).toHaveBeenCalledWith(expect.stringContaining("Key not held by any TEE signer"));
+	});
+
+	test("fails when more keys are missing than the tolerance allows", async () => {
+		const s = configured(1);
+		mockChain();
+		s.fake.setBehaviors({ [s.validators[0].key]: { fail: NOT_HELD_BY_ALL } });
+		await expect(signWithdrawalMessagesTee(s.kapi, EPOCH, s.tee, BEACON, 0))
+			.rejects.toThrow("Missing keys tolerance reached. Skipped signatures: 1/1 (Tolerance: 0)");
+	});
+
+	test("fails, and does not skip, when only some signers lack the key", async () => {
+		const s = configured(1);
+		mockChain();
+		const output = NOT_HELD_BY_ALL.replace("hoodi-4: does not hold the validator", "hoodi-4: connection refused");
+		s.fake.setBehaviors({ [s.validators[0].key]: { fail: output } });
+		await expect(signWithdrawalMessagesTee(s.kapi, EPOCH, s.tee, BEACON, 5)).rejects.toThrow("connection refused");
+	});
+
+	test("still verifies the exit", async () => {
+		const s = configured(1);
+		mockChain();
+		const v = s.validators[0];
+		s.fake.setBehaviors({ [v.key]: { ok: exitBody({ epoch: EPOCH, validatorIndex: v.validatorIndex, signature: signExit({ secretKey: blsKey(31337).secretKey, epoch: EPOCH, validatorIndex: v.validatorIndex }) }) } });
+		await expect(signWithdrawalMessagesTee(s.kapi, EPOCH, s.tee, BEACON, 0)).rejects.toThrow("does not verify under");
+	});
+
+	test("still checks the key against the beacon node first", async () => {
+		const s = configured(1);
+		mockChain();
+		mockBeaconValidator(s.validators[0].validatorIndex, blsKey(555).pubkey);
+		await expect(signWithdrawalMessagesTee(s.kapi, EPOCH, s.tee, BEACON, 0)).rejects.toThrow("but the Beacon Node says");
+		expect(s.fake.calls()).toHaveLength(0);
 	});
 });

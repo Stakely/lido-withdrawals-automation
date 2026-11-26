@@ -87,6 +87,8 @@ async function main() {
 				signerAdminBin: process.env.TEE_SIGNER_ADMIN_BIN,
 				clusterFile: process.env.TEE_CLUSTER_FILE,
 				importsDir: process.env.TEE_IMPORTS_DIR,
+				threshold: process.env.TEE_THRESHOLD,
+				shares: process.env.TEE_SHARES,
 			});
 		} catch (error) {
 			console.error("lido-withdrawals-automation failed.", error.message);
@@ -266,8 +268,13 @@ function printTeeSummary(tee) {
 		const hours = (cert.remainingMs / 3600000).toFixed(1);
 		console.info(`Admin certificate: ${cert.path} (${cert.subject}), valid until ${cert.notAfter.toISOString()} (${hours} h left)`);
 	}
-	const totalKeys = tee.splits.reduce((sum, split) => sum + split.keys, 0);
-	console.info(`Imports: ${tee.splits.length} split file${tee.splits.length === 1 ? "" : "s"} with ${totalKeys} keys in ${tee.importsDir}`);
+	if (tee.shareConfig) {
+		const shares = Object.entries(tee.shareConfig.shares).map(([name, index]) => `${name}:${index}`).join(", ");
+		console.info(`Split: ${tee.shareConfig.t} of ${tee.shareConfig.n} from TEE_THRESHOLD and TEE_SHARES (${shares}). Keys no signer holds are skipped.`);
+	} else {
+		const totalKeys = tee.splits.reduce((sum, split) => sum + split.keys, 0);
+		console.info(`Imports: ${tee.splits.length} split file${tee.splits.length === 1 ? "" : "s"} with ${totalKeys} keys in ${tee.importsDir}`);
+	}
 	for (const warning of tee.warnings) {
 		console.warn("Warning: " + warning);
 	}

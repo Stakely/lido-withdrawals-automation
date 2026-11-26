@@ -20,7 +20,9 @@ function runSignerAdmin(binPath, args, timeoutMs = SIGNER_ADMIN_TIMEOUT_MS) {
 			const output = (String(stdout || "") + String(stderr || "")).trim();
 			if (error) {
 				const reason = error.killed ? `timed out after ${timeoutMs / 1000} s` : `exited with ${error.code}`;
-				reject(new Error(`signer-admin ${reason}. Output: ${output || "(none)"}`));
+				const failure = new Error(`signer-admin ${reason}. Output: ${output || "(none)"}`);
+				failure.output = output;
+				reject(failure);
 				return;
 			}
 			resolve(output);
@@ -44,6 +46,39 @@ async function getBeaconValidator(beaconNodeEndpoint, validatorIndex) {
 		throw new Error(`The Beacon Node returned no public key for validator ${validatorIndex}.`);
 	}
 	return { pubkey: data.validator.pubkey.toLowerCase(), status: data.status };
+}
+
+// What signer-admin exit prints for a signer that has no share of the key.
+const NOT_HELD_MESSAGE = "does not hold the validator";
+
+// True when signer-admin failed because no signer of the cluster holds the
+// key: one "NAME: does not hold the validator" line per signer. If even one
+// signer failed for another reason (unreachable, refused, ...) it is a real
+// error, not a missing key.
+function isKeyHeldByNoSigner(output, signerCount) {
+	if (typeof output !== "string" || signerCount < 1) {
+		return false;
+	}
+	const perSigner = output.split("\n").filter((line) => /^[^\s:]+: /.test(line) && !line.startsWith("signer-admin"));
+	const notHeld = perSigner.filter((line) => line.trim().endsWith(": " + NOT_HELD_MESSAGE));
+	return notHeld.length >= signerCount && notHeld.length === perSigner.length;
+}
+
+// The split file signer-admin exit wants, made from TEE_THRESHOLD and
+// TEE_SHARES. exit reads only t and the share index of each signer from it;
+// the validator entry is there because the file format needs one. signer-admin
+// checks each partial against the share key the signer reports and the
+// combined signature against the validator key, and this tool checks the
+// result again, so these values cannot produce a wrong exit unnoticed.
+function writeConfiguredSplit(workDir, shareConfig, pubkey, validatorIndex) {
+	const splitPath = path.join(workDir, `split-${validatorIndex}.json`);
+	fs.writeFileSync(splitPath, JSON.stringify({
+		t: shareConfig.t,
+		n: shareConfig.n,
+		shares: shareConfig.shares,
+		validators: [{ pubkey, commitments: Array(shareConfig.t).fill(pubkey) }],
+	}));
+	return splitPath;
 }
 
 function buildExitArgs({ clusterFile, splitPath, pubkey, validatorIndex, epoch, outPath }) {
@@ -126,7 +161,7 @@ async function signWithdrawalMessagesTee(validators, epoch, tee, beaconNodeEndpo
 			toUint64(validatorIndex, `validator index of ${validator.key}`);
 			const pubkey = validator.key.toLowerCase();
 
-			const split = tee.keyToSplit.get(pubkey);
+			const split = tee.shareConfig ? tee.shareConfig : tee.keyToSplit.get(pubkey);
 			if (!split) {
 				console.log("Key not found in any TEE import (split.json). (Validator #" + validatorIndex + ") Skipping...");
 				skippedSignatures++;
@@ -141,19 +176,31 @@ async function signWithdrawalMessagesTee(validators, epoch, tee, beaconNodeEndpo
 				console.warn(`Warning: validator #${validatorIndex} is already ${onChain.status}. Signing its exit anyway.`);
 			}
 
+			const splitPath = tee.shareConfig
+				? writeConfiguredSplit(workDir, tee.shareConfig, pubkey, validatorIndex)
+				: split.path;
+
 			let signature;
 			try {
 				signature = await signOneExit({
 					tee,
 					workDir,
 					pubkey,
-					splitPath: split.path,
+					splitPath,
 					validatorIndex,
 					epoch,
 					forkVersion,
 					genesisValidatorsRoot,
 				});
 			} catch (error) {
+				// With configured shares the tool cannot know in advance which
+				// keys the cluster holds, so a key no signer holds is a missing
+				// key, as a key in no split is with TEE_IMPORTS_DIR.
+				if (tee.shareConfig && isKeyHeldByNoSigner(error.output, (tee.signers || []).length)) {
+					console.log("Key not held by any TEE signer. (Validator #" + validatorIndex + ") Skipping...");
+					skippedSignatures++;
+					continue;
+				}
 				throw new Error(`Failed to sign the exit of validator #${validatorIndex} (${pubkey}) with the TEE signer. ${error.message}`);
 			}
 
@@ -191,6 +238,8 @@ module.exports = {
 	runSignerAdmin,
 	getBeaconValidator,
 	buildExitArgs,
+	isKeyHeldByNoSigner,
+	writeConfiguredSplit,
 	signOneExit,
 	signWithdrawalMessagesTee,
 };

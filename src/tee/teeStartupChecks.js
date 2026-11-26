@@ -200,7 +200,7 @@ function checkAdminCertificate(certPath, keyPath, now = new Date()) {
 // import) and maps each validator key to its split.
 function loadImports(importsDir) {
 	if (!importsDir) {
-		throw new Error("TEE_IMPORTS_DIR is not set. Set it to the folder with one subfolder per import, each with its split.json.");
+		throw new Error("TEE_IMPORTS_DIR is not set. Set it to the folder with one subfolder per import, each with its split.json, or set TEE_THRESHOLD and TEE_SHARES instead.");
 	}
 	let entries;
 	try {
@@ -259,6 +259,50 @@ function loadImports(importsDir) {
 	return { importsDir, splits, keyToSplit };
 }
 
+// Parses TEE_THRESHOLD and TEE_SHARES ("hoodi-1:1,hoodi-2:2,..."), the two
+// values of a split file that signer-admin exit uses: the threshold and the
+// share index of each signer. They are the same for every import of a
+// cluster, so they can live in the configuration instead of the split files.
+function parseShareConfig(thresholdValue, sharesValue) {
+	if (thresholdValue === undefined || thresholdValue === "" || sharesValue === undefined || sharesValue === "") {
+		throw new Error("TEE_THRESHOLD and TEE_SHARES go together: set both, or use TEE_IMPORTS_DIR instead.");
+	}
+	if (!/^[1-9][0-9]*$/.test(String(thresholdValue).trim())) {
+		throw new Error(`TEE_THRESHOLD must be a positive integer, got ${JSON.stringify(thresholdValue)}.`);
+	}
+	const t = parseInt(thresholdValue, 10);
+
+	const shares = {};
+	const seenIndices = new Set();
+	for (const part of String(sharesValue).split(",")) {
+		const match = part.trim().match(/^([^:\s]+):([1-9][0-9]*)$/);
+		if (!match) {
+			throw new Error(`TEE_SHARES must look like hoodi-1:1,hoodi-2:2,... ; "${part.trim()}" does not.`);
+		}
+		const [, name, indexText] = match;
+		const index = parseInt(indexText, 10);
+		if (Object.prototype.hasOwnProperty.call(shares, name)) {
+			throw new Error(`TEE_SHARES names ${name} twice.`);
+		}
+		if (seenIndices.has(index)) {
+			throw new Error(`TEE_SHARES gives share index ${index} to two signers.`);
+		}
+		shares[name] = index;
+		seenIndices.add(index);
+	}
+
+	const n = Object.keys(shares).length;
+	for (let i = 1; i <= n; i++) {
+		if (!seenIndices.has(i)) {
+			throw new Error(`TEE_SHARES must use the share indices 1 to ${n}, one per signer; ${i} is missing.`);
+		}
+	}
+	if (t > n) {
+		throw new Error(`TEE_THRESHOLD is ${t}, but TEE_SHARES names only ${n} signers.`);
+	}
+	return { path: "TEE_THRESHOLD/TEE_SHARES", t, n, shares, signers: Object.keys(shares) };
+}
+
 // Each split needs t of its share holders in cluster.json, or no exit of
 // its validators can be signed.
 function checkSplitsAgainstCluster(splits, signers) {
@@ -280,10 +324,15 @@ function checkSplitsAgainstCluster(splits, signers) {
 
 // Runs every check before the tool asks for any exit. Collects the
 // problems so that the operator sees all of them at once.
-async function runTeeStartupChecks({ signerAdminBin, clusterFile, importsDir, now = new Date() }) {
+// The split values come from one of two places: the split files of the
+// imports (TEE_IMPORTS_DIR), which also tell which keys the cluster holds,
+// or the configuration (TEE_THRESHOLD and TEE_SHARES), for a machine that
+// does not keep the split files.
+async function runTeeStartupChecks({ signerAdminBin, clusterFile, importsDir, threshold, shares, now = new Date() }) {
 	const errors = [];
 	const warnings = [];
 	const result = { signerAdminBin, clusterFile, importsDir };
+	const useShareConfig = (threshold !== undefined && threshold !== "") || (shares !== undefined && shares !== "");
 
 	try {
 		await checkSignerAdminBinary(signerAdminBin);
@@ -320,18 +369,30 @@ async function runTeeStartupChecks({ signerAdminBin, clusterFile, importsDir, no
 		}
 	}
 
-	let imports = null;
-	try {
-		imports = loadImports(importsDir);
-		result.splits = imports.splits;
-		result.keyToSplit = imports.keyToSplit;
-	} catch (error) {
-		errors.push(error.message);
+	let splits = null;
+	if (useShareConfig && importsDir) {
+		errors.push("Set either TEE_IMPORTS_DIR or TEE_THRESHOLD and TEE_SHARES, not both.");
+	} else if (useShareConfig) {
+		try {
+			result.shareConfig = parseShareConfig(threshold, shares);
+			splits = [result.shareConfig];
+		} catch (error) {
+			errors.push(error.message);
+		}
+	} else {
+		try {
+			const imports = loadImports(importsDir);
+			result.splits = imports.splits;
+			result.keyToSplit = imports.keyToSplit;
+			splits = imports.splits;
+		} catch (error) {
+			errors.push(error.message);
+		}
 	}
 
-	if (cluster && imports) {
+	if (cluster && splits) {
 		try {
-			warnings.push(...checkSplitsAgainstCluster(imports.splits, cluster.signers));
+			warnings.push(...checkSplitsAgainstCluster(splits, cluster.signers));
 		} catch (error) {
 			errors.push(error.message);
 		}
@@ -352,6 +413,7 @@ module.exports = {
 	loadCluster,
 	checkAdminCertificate,
 	loadImports,
+	parseShareConfig,
 	checkSplitsAgainstCluster,
 	runTeeStartupChecks,
 };

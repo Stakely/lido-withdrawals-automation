@@ -104,6 +104,15 @@ TEE_IMPORTS_DIR=/path/to/tee-setup/imports
 - `TEE_CLUSTER_FILE`: the `cluster.json` that `signer-admin` uses. The client certificate of each signer's `cloud.json` must be an admin certificate, the only role allowed to sign an exit.
 - `TEE_IMPORTS_DIR`: a folder with one subfolder per import, each with the `split.json` of that import. The tool finds the split of each key there. A key in no split counts as a missing key for `MISSING_KEYS_TOLERANCE`.
 
+`signer-admin exit` needs a split file only for the threshold and the share index of each signer, which are the same for every import of a cluster. On a machine without the split files, set them instead of `TEE_IMPORTS_DIR`:
+
+```
+TEE_THRESHOLD=3
+TEE_SHARES=hoodi-1:1,hoodi-2:2,hoodi-3:3,hoodi-4:4
+```
+
+The tool then writes a temporary split file for each exit. It cannot know in advance which keys the cluster holds, so a key that every signer reports it does not hold counts as a missing key. Any other signer failure stops the run.
+
 `REMOTE_SIGNER_URL` is not used in this mode, and `USE_CURRENT_FORK_VERSION=true` is refused: the TEE signer always signs exits with the Capella fork version (EIP-7044).
 
 Before fetching anything, the tool checks that:
@@ -111,7 +120,7 @@ Before fetching anything, the tool checks that:
 - the binary exists, is executable and has the `exit` command;
 - `cluster.json`, every setup and `cloud.json` it names, and their client certificate and key exist;
 - the client certificate parses, matches its key, is within its validity period and carries the admin role. It warns when it expires within the hour;
-- every `split.json` is well formed, no key is in two splits, and each split has its threshold of share holders in `cluster.json`.
+- every `split.json` is well formed, no key is in two splits, and each split has its threshold of share holders in `cluster.json` (or, with `TEE_THRESHOLD` and `TEE_SHARES`, that they are consistent and `cluster.json` has the threshold of the named signers).
 
 It reports every failed check at once and exits without signing anything.
 

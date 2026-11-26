@@ -21,7 +21,7 @@ Lido Withdrawals Automation is a command-line tool that assists with the LIDO va
 - Node.js >= v22.x
 - pnpm (the repository pins the version in the `packageManager` field, so `corepack enable` is enough)
 - Access to a local kAPI endpoint
-- Access to a web3 remote signer endpoint
+- Access to a web3 remote signer endpoint, or to a Lido TEE signer cluster through `signer-admin` (see [TEE signer mode](#tee-signer-mode))
 - Access to a beacon node endpoint
 
 ## Installation
@@ -88,6 +88,34 @@ Each module/operator pair is fetched from the KAPI independently with its own `p
 `MODULE_ID`, `OPERATOR_ID` and `PERCENTAGE` are deprecated and will be removed in a future version. They still work as a single-pair fallback: when all three are set (and `WITHDRAWALS_SCOPE` is not), the tool prints a deprecation warning and maps them internally to `{"<MODULE_ID>":[{"id":<OPERATOR_ID>,"percent":<PERCENTAGE>}]}`. Note the legacy `OPERATOR_ID` still requires a value `> 0`, while `WITHDRAWALS_SCOPE` allows operator `id` `0`.
 
 Setting `WITHDRAWALS_SCOPE` **together with** any of `MODULE_ID`/`OPERATOR_ID`/`PERCENTAGE` makes the tool exit with an error: use only one of the two approaches.
+
+## TEE signer mode
+
+With `SIGNER_MODE=tee` the tool signs the exits with a [Lido TEE signer](https://github.com/lidofinance/tee-signer) cluster instead of a web3signer compatible remote signer. The TEE gateway refuses voluntary exits by policy, so each exit is signed with `signer-admin exit`, which asks the signers for their partial signatures with an admin client certificate and combines them. Everything else (KAPI, scope, tolerance, encryption and output files) works as in the remote signer mode.
+
+```
+SIGNER_MODE=tee
+TEE_SIGNER_ADMIN_BIN=/path/to/tee-signer/build/x86_64/bin/signer-admin
+TEE_CLUSTER_FILE=/path/to/tee-setup/cluster.json
+TEE_IMPORTS_DIR=/path/to/tee-setup/imports
+```
+
+- `TEE_SIGNER_ADMIN_BIN`: absolute path of the `signer-admin` binary.
+- `TEE_CLUSTER_FILE`: the `cluster.json` that `signer-admin` uses. The client certificate of each signer's `cloud.json` must be an admin certificate, the only role allowed to sign an exit.
+- `TEE_IMPORTS_DIR`: a folder with one subfolder per import, each with the `split.json` of that import. The tool finds the split of each key there. A key in no split counts as a missing key for `MISSING_KEYS_TOLERANCE`.
+
+`REMOTE_SIGNER_URL` is not used in this mode, and `USE_CURRENT_FORK_VERSION=true` is refused: the TEE signer always signs exits with the Capella fork version (EIP-7044).
+
+Before fetching anything, the tool checks that:
+
+- the binary exists, is executable and has the `exit` command;
+- `cluster.json`, every setup and `cloud.json` it names, and their client certificate and key exist;
+- the client certificate parses, matches its key, is within its validity period and carries the admin role. It warns when it expires within the hour;
+- every `split.json` is well formed, no key is in two splits, and each split has its threshold of share holders in `cluster.json`.
+
+It reports every failed check at once and exits without signing anything.
+
+The tool does not trust what `signer-admin` writes. For each validator it checks, before signing, that the beacon node has that key at that index, and after signing, that the exit has exactly the expected fields, the requested epoch and validator index, and a BLS signature that verifies under the validator key with the chain's Capella fork version and genesis validators root. Any failure stops the run before anything is written.
 
 ## Usage
 

@@ -17,6 +17,7 @@
   },
   "dependencies": {
     "@chainsafe/bls-keystore": "^3.1.0",
+    "@noble/curves": "^1.9.7",
     "axios": "^1.20.0",
     "dotenv": "^17.4.2",
     "ethers": "^6.17.0",

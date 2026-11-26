@@ -113,6 +113,10 @@ function withdrawalsScopeValidation(value) {
 	return true;
 }
 
+function signerModeValidation(value) {
+	return value === "remote" || value === "tee" ? true : "SIGNER_MODE must be \"remote\" (web3signer compatible remote signer, the default) or \"tee\" (Lido TEE signer through signer-admin).";
+}
+
 // Export all validation functions
 module.exports = {
 	percentageValidation,
@@ -124,4 +128,5 @@ module.exports = {
 	missingKeysToleranceValidation,
 	booleanValidation,
 	withdrawalsScopeValidation,
+	signerModeValidation,
 };

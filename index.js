@@ -1,9 +1,11 @@
 const inquirer = require("inquirer").default;
-const { percentageValidation, passwordValidation, outputFolderValidation, operatorIdValidation, urlValidation, moduleIdValidation, missingKeysToleranceValidation, booleanValidation, withdrawalsScopeValidation } = require("./src/utils/validations");
+const { percentageValidation, passwordValidation, outputFolderValidation, operatorIdValidation, urlValidation, moduleIdValidation, missingKeysToleranceValidation, booleanValidation, withdrawalsScopeValidation, signerModeValidation } = require("./src/utils/validations");
 const { resolveScope, buildScopeFromSinglePair, expandScope } = require("./src/utils/scope");
 const { fetchValidatorsData } = require("./src/withdrawal/fetchValidatorsData");
 const { signWithdrawalMessages } = require("./src/withdrawal/signWithdrawalMessages");
 const { encryptMessages } = require("./src/withdrawal/encryptMessages");
+const { signWithdrawalMessagesTee } = require("./src/withdrawal/signWithTee");
+const { runTeeStartupChecks } = require("./src/tee/teeStartupChecks");
 
 // Load environment variables from the .env file
 // quiet: true avoids the dotenv startup banner polluting the CLI output
@@ -29,6 +31,7 @@ async function main() {
 		withdrawalsScope: process.env.WITHDRAWALS_SCOPE,
 		missingKeysTolerance: process.env.MISSING_KEYS_TOLERANCE,
 		useCurrentForkVersion: process.env.USE_CURRENT_FORK_VERSION,
+		signerMode: process.env.SIGNER_MODE,
 	};
 
 	// Validate environment variables
@@ -51,6 +54,7 @@ async function main() {
 			withdrawalsScope: withdrawalsScopeValidation,
 			missingKeysTolerance: missingKeysToleranceValidation,
 			useCurrentForkVersion: booleanValidation,
+			signerMode: signerModeValidation,
 		}[key];
 
 		const validationResult = validationFunction(value);
@@ -61,6 +65,34 @@ async function main() {
 			);
 			process.exit(1);
 		}
+	}
+
+	// SIGNER_MODE=tee signs the exits with the Lido TEE signer cluster
+	// through signer-admin instead of a web3signer compatible remote signer.
+	const teeMode = env.signerMode === "tee";
+	let tee = null;
+
+	if (teeMode) {
+		if (env.useCurrentForkVersion === "true") {
+			console.error(
+				"lido-withdrawals-automation failed.",
+				"USE_CURRENT_FORK_VERSION=true cannot be used with SIGNER_MODE=tee: the TEE signer always signs exits with the Capella fork version (EIP-7044)."
+			);
+			process.exit(1);
+		}
+
+		console.info("Signer mode: TEE. Running startup checks...");
+		try {
+			tee = await runTeeStartupChecks({
+				signerAdminBin: process.env.TEE_SIGNER_ADMIN_BIN,
+				clusterFile: process.env.TEE_CLUSTER_FILE,
+				importsDir: process.env.TEE_IMPORTS_DIR,
+			});
+		} catch (error) {
+			console.error("lido-withdrawals-automation failed.", error.message);
+			process.exit(1);
+		}
+		printTeeSummary(tee);
 	}
 
 	// Resolve the withdrawals scope from the environment variables.
@@ -85,7 +117,7 @@ async function main() {
 		});
 	}
 
-	if (!env.remoteSignerUrl) {
+	if (!teeMode && !env.remoteSignerUrl) {
 		questions.push({
 			type: "input",
 			name: "remoteSignerUrl",
@@ -186,16 +218,29 @@ async function main() {
 			percent // Percentage of validators for this operator
 		);
 
-		console.log("Step 3: Creating the withdrawal messages and signing them with the remote signer...");
+		let signatures;
+		if (teeMode) {
+			console.log("Step 3: Creating the withdrawal messages and signing them with the TEE signer...");
 
-		const signatures = await signWithdrawalMessages(
-			kapiJsonResponse.data, // Validators data (public keys)
-			kapiJsonResponse.meta.clBlockSnapshot.epoch, // Epoch from Kapi
-			params.remoteSignerUrl, // Remote signer URL
-			params.beaconNodeUrl, // Beacon node URL
-			params.missingKeysTolerance, // Missing keys tolerance
-			params.useCurrentForkVersion // Use current fork version instead of Capella
-		);
+			signatures = await signWithdrawalMessagesTee(
+				kapiJsonResponse.data, // Validators data (public keys)
+				kapiJsonResponse.meta.clBlockSnapshot.epoch, // Epoch from Kapi
+				tee, // signer-admin, cluster.json and the splits, from the startup checks
+				params.beaconNodeUrl, // Beacon node URL
+				params.missingKeysTolerance, // Missing keys tolerance
+			);
+		} else {
+			console.log("Step 3: Creating the withdrawal messages and signing them with the remote signer...");
+
+			signatures = await signWithdrawalMessages(
+				kapiJsonResponse.data, // Validators data (public keys)
+				kapiJsonResponse.meta.clBlockSnapshot.epoch, // Epoch from Kapi
+				params.remoteSignerUrl, // Remote signer URL
+				params.beaconNodeUrl, // Beacon node URL
+				params.missingKeysTolerance, // Missing keys tolerance
+				params.useCurrentForkVersion // Use current fork version instead of Capella
+			);
+		}
 
 		allSignatures.push(...signatures);
 	}
@@ -212,6 +257,20 @@ async function main() {
 	console.log("\n");
 	console.log("lido-withdrawals-automation completed successfully.");
 
+}
+
+function printTeeSummary(tee) {
+	console.info(`signer-admin: ${tee.signerAdminBin}`);
+	console.info(`Cluster: ${tee.clusterFile} (${tee.signers.map((s) => s.label).join(", ")})`);
+	for (const cert of tee.certificates) {
+		const hours = (cert.remainingMs / 3600000).toFixed(1);
+		console.info(`Admin certificate: ${cert.path} (${cert.subject}), valid until ${cert.notAfter.toISOString()} (${hours} h left)`);
+	}
+	const totalKeys = tee.splits.reduce((sum, split) => sum + split.keys, 0);
+	console.info(`Imports: ${tee.splits.length} split file${tee.splits.length === 1 ? "" : "s"} with ${totalKeys} keys in ${tee.importsDir}`);
+	for (const warning of tee.warnings) {
+		console.warn("Warning: " + warning);
+	}
 }
 
 main();

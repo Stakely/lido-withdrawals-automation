@@ -6,6 +6,7 @@ const { signWithdrawalMessages } = require("./src/withdrawal/signWithdrawalMessa
 const { encryptMessages } = require("./src/withdrawal/encryptMessages");
 const { signWithdrawalMessagesTee } = require("./src/withdrawal/signWithTee");
 const { runTeeStartupChecks } = require("./src/tee/teeStartupChecks");
+const { version } = require("./package.json");
 
 // Load environment variables from the .env file
 // quiet: true avoids the dotenv startup banner polluting the CLI output
@@ -14,7 +15,7 @@ require("dotenv").config({ quiet: true });
 async function main() {
 
 	console.log("\n");
-	console.info("🚀 Lido Withdrawals Automation developed by Stakely.io - v1.4.1");
+	console.info(`🚀 Lido Withdrawals Automation developed by Stakely.io - v${version}`);
 	console.log("\n");
 	console.info("Step 1: Checking environment variables and asking for missing values...");
 

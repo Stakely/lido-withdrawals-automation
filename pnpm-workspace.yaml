@@ -1,7 +1,7 @@
 overrides:
   # Avisos de seguridad en dependencias transitivas que sus paquetes padre
   # todavía no han subido.
-  ws: "^8.21.0" # GHSA ws <8.21.0 (ethers)
+  ws: "^8.23.2" # GHSA-37g9-w4hg-h9qr DoS por pongs sin limite (ethers)
   form-data: "^4.0.6" # CRLF injection (axios)
   uuid: "^11.1.1" # bounds check en v3/v5/v6 (@chainsafe/bls-keystore)
   js-yaml@3: "^3.15.2" # DoS merge keys + CPU cuadratico en !!omap (jest > babel-plugin-istanbul)
@@ -11,6 +11,16 @@ overrides:
   browserslist: "^4.28.7" # OOM por cache sin eviccion + crash via browserslist-stats.json (jest > @babel/core)
   baseline-browser-mapping: "^2.11.0" # DoS por terminacion de proceso con entrada invalida (jest > browserslist)
   "@babel/core": "^7.29.1" # lectura arbitraria via sourceMappingURL (jest)
+  cross-spawn: "^7.1.2" # inyeccion de comandos/argumentos en Windows (eslint)
+  follow-redirects: "^1.16.3" # fuga de cabeceras sensibles en redirects (axios)
+  semver@6: "^6.3.2" # ReDoS en parseo de rangos (jest > @babel/core)
+  semver@7: "^7.8.6" # ReDoS en parseo de rangos (jest > istanbul)
+  # glob y minimatch: los arreglos solo existen en la siguiente major. Solo los
+  # usa jest (test-exclude, @jest/reporters, jest-config, jest-runtime).
+  glob@10: "^14.0.9" # bypass de AbortSignal e ignore sin braceExpandMax
+  glob@13: "^14.0.9" # bypass de AbortSignal e ignore sin braceExpandMax
+  minimatch@9: "^11.0.12" # DoS globparts + escape() incorrecto
+  minimatch@10: "^11.0.12" # DoS globparts + escape() incorrecto
 # Cuarentena de supply chain: no instalar nada publicado hace menos de 7 dias.
 # 7 * 24 * 60 = 10080 minutos. No se desactiva ni se reduce.
 #

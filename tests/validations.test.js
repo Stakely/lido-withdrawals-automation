@@ -8,6 +8,7 @@ const {
 	moduleIdValidation,
 	missingKeysToleranceValidation,
 	withdrawalsScopeValidation,
+	signerModeValidation,
 } = require("../src/utils/validations.js");
 
 jest.mock("fs");
@@ -163,5 +164,15 @@ describe("withdrawalsScopeValidation", () => {
 
 	test("should return error message for a duplicated operator id in a module", () => {
 		expect(withdrawalsScopeValidation("{\"1\":[{\"id\":1,\"percent\":10},{\"id\":1,\"percent\":20}]}")).toBe("Operator id 1 is duplicated in module 1.");
+	});
+});
+
+describe("signerModeValidation", () => {
+	test.each(["remote", "tee"])("accepts %p", (value) => {
+		expect(signerModeValidation(value)).toBe(true);
+	});
+
+	test.each(["", "TEE", "web3signer", "remote-signer", " tee"])("rejects %p", (value) => {
+		expect(signerModeValidation(value)).toMatch(/SIGNER_MODE must be "remote"/);
 	});
 });
